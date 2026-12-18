@@ -1,5 +1,6 @@
-package org.example;
+package org.example.model;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -16,11 +17,51 @@ public final class GrantRepository implements AutoCloseable {
         connection = DriverManager.getConnection("jdbc:sqlite:" + databaseFile);
         try (Statement statement = connection.createStatement()) {
             statement.execute("PRAGMA foreign_keys = ON");
+        } catch (SQLException e) {
+            connection.close();
+            throw e;
         }
+    }
+
+    public static GrantRepository openReadOnly(Path database) throws SQLException {
+        return new GrantRepository(database.toUri().toASCIIString() + "?mode=ro");
+    }
+
+    public List<Grant> findAll() throws SQLException {
+        String sql = """
+                SELECT g.company_name, s.name, g.amount_cents, y.year, b.name, g.jobs
+                FROM grants g
+                JOIN streets s ON s.id = g.street_id
+                JOIN fiscal_years y ON y.id = g.fiscal_year_id
+                JOIN business_types b ON b.id = g.business_type_id
+                ORDER BY g.id
+                """;
+        List<Grant> grants = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery(sql)) {
+            while (result.next()) {
+                grants.add(new Grant(result.getString(1), result.getString(2), result.getLong(3),
+                        result.getInt(4), result.getString(5), result.getInt(6)));
+            }
+        }
+        return grants;
     }
 
     public void replaceAll(List<Grant> grants) throws SQLException {
         connection.setAutoCommit(false);
+        try {
+            prepareTables();
+            insertGrants(grants);
+            connection.commit();
+        } catch (SQLException | RuntimeException e) {
+            connection.rollback();
+            throw e;
+        } finally {
+            connection.setAutoCommit(true);
+        }
+    }
+
+    private void prepareTables() throws SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS streets (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)");
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS business_types (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)");
@@ -37,6 +78,9 @@ public final class GrantRepository implements AutoCloseable {
             statement.executeUpdate("DELETE FROM business_types");
             statement.executeUpdate("DELETE FROM fiscal_years");
         }
+    }
+
+    private void insertGrants(List<Grant> grants) throws SQLException {
         String insertStreet = "INSERT OR IGNORE INTO streets(name) VALUES (?)";
         String insertType = "INSERT OR IGNORE INTO business_types(name) VALUES (?)";
         String insertYear = "INSERT OR IGNORE INTO fiscal_years(year) VALUES (?)";
@@ -49,9 +93,12 @@ public final class GrantRepository implements AutoCloseable {
              PreparedStatement year = connection.prepareStatement(insertYear);
              PreparedStatement grant = connection.prepareStatement(insertGrant)) {
             for (Grant item : grants) {
-                street.setString(1, item.street()); street.executeUpdate();
-                type.setString(1, item.businessType()); type.executeUpdate();
-                year.setInt(1, item.fiscalYear()); year.executeUpdate();
+                street.setString(1, item.street());
+                street.executeUpdate();
+                type.setString(1, item.businessType());
+                type.executeUpdate();
+                year.setInt(1, item.fiscalYear());
+                year.executeUpdate();
                 grant.setString(1, item.company());
                 grant.setString(2, item.street());
                 grant.setLong(3, item.amountCents());
@@ -60,18 +107,13 @@ public final class GrantRepository implements AutoCloseable {
                 grant.setInt(6, item.jobs());
                 grant.executeUpdate();
             }
-            connection.commit();
-        } catch (SQLException e) {
-            connection.rollback();
-            throw e;
-        } finally {
-            connection.setAutoCommit(true);
         }
     }
 
     public int count() throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet result = statement.executeQuery("SELECT COUNT(*) FROM grants")) {
+            result.next();
             return result.getInt(1);
         }
     }
@@ -81,7 +123,9 @@ public final class GrantRepository implements AutoCloseable {
                 + "JOIN fiscal_years y ON y.id = g.fiscal_year_id GROUP BY y.year ORDER BY y.year";
         List<YearAverage> values = new ArrayList<>();
         try (Statement statement = connection.createStatement(); ResultSet result = statement.executeQuery(sql)) {
-            while (result.next()) values.add(new YearAverage(result.getInt(1), result.getDouble(2)));
+            while (result.next()) {
+                values.add(new YearAverage(result.getInt(1), result.getDouble(2)));
+            }
         }
         return values;
     }
@@ -92,7 +136,9 @@ public final class GrantRepository implements AutoCloseable {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, "Salon/Barbershop");
             try (ResultSet result = statement.executeQuery()) {
-                if (!result.next() || result.getObject(1) == null) throw new SQLException("Тип бизнеса не найден");
+                if (!result.next() || result.getObject(1) == null) {
+                    throw new NoDataException("Тип бизнеса не найден");
+                }
                 return result.getDouble(1);
             }
         }
@@ -117,13 +163,24 @@ public final class GrantRepository implements AutoCloseable {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, limitCents);
             try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) throw new SQLException("Нет грантов в заданном диапазоне");
+                if (!result.next()) {
+                    throw new NoDataException("Нет грантов в заданном диапазоне");
+                }
                 return new BusinessJobs(result.getString(1), result.getLong(2));
             }
         }
     }
 
-    @Override public void close() throws SQLException { connection.close(); }
+    @Override
+    public void close() throws SQLException {
+        connection.close();
+    }
+
+    public static final class NoDataException extends SQLException {
+        private NoDataException(String message) {
+            super(message, "02000");
+        }
+    }
 
     public record YearAverage(int year, double jobs) { }
     public record BusinessJobs(String businessType, long jobs) { }

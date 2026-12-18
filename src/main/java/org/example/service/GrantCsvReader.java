@@ -1,15 +1,16 @@
-package org.example;
+package org.example.service;
 
 import com.opencsv.CSVReader;
 import com.opencsv.exceptions.CsvValidationException;
+import org.example.model.Grant;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.math.BigDecimal;
 
 public final class GrantCsvReader {
     private GrantCsvReader() { }
@@ -50,13 +51,17 @@ public final class GrantCsvReader {
     }
 
     private static String required(String value, String field) {
-        if (value.isBlank()) throw new IllegalArgumentException("Пустое поле: " + field);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException("Пустое поле: " + field);
+        }
         return value.trim();
     }
 
     private static boolean isFinalEmptyRow(String[] row) {
         for (int i = 0; i < 5; i++) {
-            if (!row[i].isBlank()) return false;
+            if (!row[i].isBlank()) {
+                return false;
+            }
         }
         return row[5].trim().equals("0");
     }
